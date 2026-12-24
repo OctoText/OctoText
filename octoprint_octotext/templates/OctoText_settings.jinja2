@@ -1,13 +1,13 @@
 <form class="form-horizontal">
     <fieldset>
         <p class="help-block">{% trans %}
-                Select the printer events to be texted or emailed.
+                Select the printer events that send you a notification.
             {% endtrans %}
         </p>
         <legend>{{ _('Options') }}</legend>
-        <label class="checkbox">
+        <label class="checkbox" data-bind="visible: settings.settings.plugins.OctoText.delivery_mode() !== 'wirepusher'">
             <input type="checkbox" value="pictures with text" data-bind="checked: settings.settings.plugins.OctoText.en_webcam">
-            Enable Webcam snapshots.
+            Enable Webcam snapshots. (Email only)
         </label>
         <label class="checkbox">
             <input type="checkbox" value="Print started" data-bind="checked: settings.settings.plugins.OctoText.en_printstart">
@@ -90,7 +90,7 @@
             <div class="controls">
                 <input class="input-mini" type="number" min="1" max="50" data-bind="value: settings.settings.plugins.OctoText.progress_interval" required>
                 <span class="help-block">{% trans %}
-                        Set the % interval for texts to be sent during the print. A 5% interval will send a text or email every 5% progress points during the print - 5,10,15% etc intervals.
+                        Set the % interval for notifications to be sent during the print. A 5% interval will send a notification every 5% progress points during the print - 5,10,15% etc intervals.
                         The maximum frequency is 1% (100 emails or texts!), the minimum is 50% (one email/text at the half way point and one at the end).
                     {% endtrans %}
                 </span>
@@ -110,8 +110,23 @@
 
     </fieldset>
     <fieldset>
-        <legend>{{ _('EMail Configuration') }}</legend>
+        <legend>{{ _('Notification Configuration') }}</legend>
 
+        <div class="control-group">
+            <label class="control-label">{{ _('Delivery') }}</label>
+            <div class="controls">
+                <select data-bind="value: settings.settings.plugins.OctoText.delivery_mode">
+                    <option value="email">Email only</option>
+                    <option value="wirepusher">WirePusher only</option>
+                    <option value="both">Email + WirePusher</option>
+                </select>
+                <span class="help-block">{% trans %}
+                        Choose how OctoText sends notifications: email, WirePusher push notifications, or both. The matching settings appear below.
+                    {% endtrans %}</span>
+            </div>
+        </div>
+
+        <div data-bind="visible: settings.settings.plugins.OctoText.delivery_mode() !== 'wirepusher'">
         <p class="help-block">{% trans %}
                 Please follow the guide here if you have questions on where to get the information needed below: <a href="https://github.com/OctoText/OctoText.git">OctoText Readme</a>
                 Your email provider will publish the SMTP port and gateway used for external mail.
@@ -144,17 +159,6 @@
                 <input type="checkbox" value="Print Paused" data-bind="checked: settings.settings.plugins.OctoText.use_ssl">
                 Checking this box will force SSL encryption (the usual port is 465). TLS is the default protocol (typically uses port 587).
             </label>
-        </div>
-
-        <div class="control-group">
-            <label class="control-label">{{ _('Message') }}</label>
-            <div class="controls">
-                <input class="input-large" type="text" data-bind="value: settings.settings.plugins.OctoText.smtp_message">
-                <span class="help-block">{% trans %}
-                        This is the default message sent - just for testing purposes.
-                    {% endtrans %}
-                </span>
-            </div>
         </div>
 
         <div class="control-group" data-bind="visible: false" >
@@ -244,6 +248,46 @@
                 </form>
             </div>
         </div>
+        </div>
+
+        <div data-bind="visible: settings.settings.plugins.OctoText.delivery_mode() !== 'email'">
+            <p class="help-block">{% trans %}
+                    WirePusher sends push notifications to the WirePusher app on your phone. Install the app, open it, and copy the ID shown on its home screen.
+                    Learn more at <a href="https://wirepusher.com/" target="_blank" rel="noopener noreferrer">wirepusher.com</a>.
+                    The free plan allows 100 notifications per day. Webcam snapshots are not sent to WirePusher.
+                {% endtrans %}</p>
+
+            <div class="control-group">
+                <label class="control-label">{{ _('WirePusher IDs') }}</label>
+                <div class="controls">
+                    <input class="input-xlarge" type="text" placeholder="abc123,def456" pattern="[^,\s]+(,[^,\s]+){0,4}" title="Enter 1 to 5 IDs separated by commas, with no spaces or line breaks." data-bind="value: settings.settings.plugins.OctoText.wirepusher_ids">
+                    <span class="help-block">{% trans %}
+                            Enter 1 to 5 WirePusher IDs separated by commas. Do not use spaces or line breaks. OctoText sends all IDs in one request.
+                        {% endtrans %}</span>
+                </div>
+            </div>
+
+            <div class="control-group">
+                <label class="control-label">{{ _('Action URL (optional)') }}</label>
+                <div class="controls">
+                    <input class="input-xlarge" type="text" placeholder="https://octoprint.example.com" data-bind="value: settings.settings.plugins.OctoText.wirepusher_action_url">
+                    <span class="help-block">{% trans %}
+                            Optional URL that opens when you tap the notification, such as your OctoPrint URL. It must start with http:// or https://.
+                        {% endtrans %}</span>
+                </div>
+            </div>
+        </div>
+
+        <div class="control-group">
+            <label class="control-label">{{ _('Message') }}</label>
+            <div class="controls">
+                <input class="input-large" type="text" data-bind="value: settings.settings.plugins.OctoText.smtp_message">
+                <span class="help-block">{% trans %}
+                        This is the message sent by the test button - just for testing purposes.
+                    {% endtrans %}
+                </span>
+            </div>
+        </div>
 
         <div class="control-group">
             <label class="control-label">{{ _('Subject prefix') }}</label>
@@ -270,10 +314,10 @@
             <div class="controls">
                 <button class="btn btn-primary" data-bind="click: sendTestMessage, enable: !busy(), css: {disabled: busy()}"><i class="icon-spinner icon-spin" data-bind="visible: busy"></i> {{ _('Send a test message') }}</button>
                 <span class="help-block">{% trans %}
-                        <strong>Test your Snapshot webcam settings first before testing!</strong>
+                        <strong>If email delivery is enabled, test your webcam snapshot settings first!</strong>
                         *You may need to save this settings page before any modifications are active*
-                        Once you have filled in all of the required entries you can use the test button to immediately send a text.
-                        You can also use the button in the navigation bar to send a text (with picture if enabled) at any time.
+                        Once you have filled in all of the required entries you can use the test button to send a notification.
+                        You can also use the button in the navigation bar to send a notification (with a picture in email if enabled) at any time.
                     {% endtrans %}
                 </span>
             </div>

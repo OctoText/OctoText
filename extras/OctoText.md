@@ -3,7 +3,7 @@ layout: plugin
 
 id: OctoText
 title: OctoPrint-Octotext
-description: Send text messages on common printer events
+description: Send text, email, or push notifications on common printer events
 authors:
 - Stephen Berry
 license: AGPLv3
@@ -100,13 +100,10 @@ compatibility:
   python: ">=3.7,<4"
 
 ---
-# OctoText - Simple, Easy to use, Free text or email notifications 
-OctoText is a notification plugin that will send you a text or email on configurable printer events. All 
-you need is an email account! The printer status - along with a webcam snapshot if configured - will
-be sent to you either through email or SMS text message. 
+# OctoText - Simple, Easy to use, Free text, email, or push notifications
+OctoText is a notification plugin that will send you a text, email, or WirePusher push notification on configurable printer events. You can use an email account, the WirePusher app, or both. The printer status - along with a webcam snapshot if configured - will be sent through the channels you select.
 
-OctoText is not a service, you will never be charged and your information is only stored on the device it
-is installed on and never transmitted anywhere for any reason.
+OctoText is not a service, you will never be charged and your settings are only stored on the device it is installed on. Notifications are sent through your email provider or the WirePusher service.
 
 ## Get optionally notified on the following printer events:
 <ul>
@@ -119,23 +116,19 @@ is installed on and never transmitted anywhere for any reason.
 </ul>
 
 # OctoText plugin installation
-If you can set up an email account you can configure OctoText!
+OctoText can send notifications by email, by WirePusher push notification, or by both.
 
 1. Install the plugin via the [Plugin Manager](https://docs.octoprint.org/en/master/bundledplugins/pluginmanager.html)
-2. Choose an existing email or setup a new email account to be used for the plugin. It is recommended that you use a free
-service such as Microsoft's Outlook just for this. The email host will need to allow you to send email
-via an SMTP gateway and you will need this information to set up OctoText. 
-3. Open the settings tab on Octoprint for the OctoText settings and change the default gateway and port 
-for your email hosting service. Outlook uses smtp.office365.com for its gateway and 587 for the port number.
-4. Optionally modify the "Message" setting for the test.
-5. Change the email address and password settings to match the account you setup. The password is stored securely on 
-the OctoPrint server and NEVER transmitted beyond setting up the email connection.
-6. For a text message enter the phone number and the destination address (a carrier email-to-SMS gateway, if your carrier still offers one, or the forwarding address of an email-to-SMS service). Many carriers have shut down their email-to-SMS gateways, so check your provider first. For an email destination enter the username and host.com address
-7. If you are going to use the webcam - test the snapshot setting first!
+2. Open the settings tab in OctoPrint and choose a **Delivery** method: **Email only**, **WirePusher only**, or **Email + WirePusher**.
+3. For email: choose an existing email account or set up a new one for the plugin. A free service such as Microsoft Outlook works. The email host must allow SMTP connections. Enter the SMTP gateway and port (Outlook uses smtp.office365.com and 587), the sender email address, and the password. The password is stored securely on the OctoPrint server and is only sent to your email provider.
+4. For WirePusher: install the [WirePusher](https://wirepusher.com/) app on your phone, open it, and copy the ID shown on its home screen. Enter 1 to 5 IDs in **WirePusher IDs**, separated by commas. Do not use spaces or line breaks. Optionally enter an **Action URL**, such as your OctoPrint URL. Webcam snapshots are not sent to WirePusher.
+5. Optionally modify the "Message" setting for the test.
+6. For a text message by email, enter the phone number and the destination address (a carrier email-to-SMS gateway, if your carrier still offers one, or the forwarding address of an email-to-SMS service). Many carriers have shut down their email-to-SMS gateways, so check your provider first. For an email destination enter the username and host.com address.
+7. If email is enabled and you are going to use the webcam - test the snapshot setting first!
 8. Press the test button!
 
-That's it! You will get feedback relatively quickly if the text/email was configured correctly.
-The only error case that we cannot detect easily is a bad destination address of the text or email. 
+That's it! You will get feedback relatively quickly if the notification was configured correctly.
+The only error case that we cannot detect easily is a bad destination address of a text or email. The test button reports WirePusher errors.
 
 # Problems?
 If you are having trouble with your setup, you can post on the discussion board and I'll get to your question as soon as I can. Please include a copy of the octoprint log from the logging menu of octoprint. https://github.com/OctoText/OctoText/discussions

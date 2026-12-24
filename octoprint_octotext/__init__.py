@@ -9,7 +9,9 @@
 #  easy to test.
 #
 import datetime
+import json
 import os
+import re
 import smtplib
 import tempfile
 import threading
@@ -18,6 +20,7 @@ from email.message import EmailMessage
 from email.utils import formatdate
 from queue import Queue
 from threading import Thread
+from urllib.parse import urlparse
 
 import flask
 import octoprint.events
@@ -36,6 +39,29 @@ try:
 except ImportError:  # OctoPrint < 1.9.0
     get_snapshot_webcam = None
 
+WIREPUSHER_SEND_URL = "https://wirepusher.com/send"
+WIREPUSHER_MAX_IDS = 5
+DELIVERY_MODES = ("email", "wirepusher", "both")
+RETRYABLE_SEND_ERRORS = ("SMTP_E", "LOGIN_E", "SENDM_E", "PUSH_E")
+
+
+def validate_wirepusher_ids(raw):
+    """Return the WirePusher ID string if valid, otherwise None.
+
+    Valid input is 1 to 5 non-empty IDs separated by commas, with no spaces or
+    line breaks. The string is returned unchanged for the API id parameter.
+    """
+    if not isinstance(raw, str) or not raw:
+        return None
+    if re.search(r"\s", raw):
+        return None
+    ids = raw.split(",")
+    if not (1 <= len(ids) <= WIREPUSHER_MAX_IDS):
+        return None
+    if any(not item for item in ids):
+        return None
+    return raw
+
 # a few globals to save time checking for the existence of plugins
 
 
@@ -48,58 +74,57 @@ class OctoTextPlugin(
     octoprint.plugin.SimpleApiPlugin,
     octoprint.plugin.TemplatePlugin,
 ):
-    notifyQ = Queue()
     last_fired = None
     prusa_folder = ""
     cura_folder = ""
 
-    def email_message_queue_worker(self):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.emailQ = Queue()
+        self.wirepusherQ = Queue()
+
+    def _run_queue_worker(self, queue, send_once, label):
         """
-        This function is started as a thread and blocks on a queue looking for work. It sends all
-        of the notifications except for the test message (because we want the error code to be reported
-        to the user by an error notice).
-        Occasionally I've seen delays of up to 15 minutes with text messages due to poor cell connections
-        or just carrier issues - but this code seems to retry correctly on internet connection issues.
+        Process jobs for one delivery channel. Each channel has its own thread and
+        queue, so a slow or failing SMTP server cannot delay WirePusher notifications.
+        Each job is retried up to 5 times for retryable errors.
         Retry-able error codes:
             SMTP_E - for errors setting up the SMTP connection
-
             LOGIN_E - for errors logging into the host email account
-
             SENDM_E - error sending email from server
+            PUSH_E - connection or server error talking to WirePusher
+        A None job stops the worker.
         :return: None
         """
         while True:
-            self._logger.debug("NO Work being done")
-            email_message = self.notifyQ.get()
-            # do the work
-            # self._logger.debug(f"processing email  {email_message}")
-            self._logger.debug("processing email  %s", email_message["Subject"])
+            job = queue.get()
+            if job is None:
+                queue.task_done()
+                return
             result = False
-            retries = 0
+            attempts = 0
             first_time = datetime.datetime.now()
-            orig_subject = email_message["Subject"]
-            while result is False:
-                if retries > 0:
-                    retry_str = " retries: " + str(retries)
-                else:
-                    retry_str = ""
-
-                del email_message["Subject"]
-                email_message["Subject"] = orig_subject + retry_str
-                result = self._send_email_message(email_message)
-
-                retries += 1
-                if retries > 5:
-                    break
-                if result in ["SMTP_E", "LOGIN_E", "SENDM_E"]:
-
-                    self._logger.debug("Retrying notification, error %s", result)
+            try:
+                for attempt in range(6):
+                    attempts = attempt + 1
+                    result = send_once(job, attempt)
+                    if not self._is_retryable_send_error(result):
+                        break
+                    if attempt == 5:
+                        break
+                    self._logger.debug(
+                        "Retrying %s notification, error %s", label, result
+                    )
                     time.sleep(30)
-                    result = False
-                else:
-                    break
-            now_time = datetime.datetime.now()
-            elapsed_time = now_time - first_time
+            except Exception:
+                self._logger.exception(
+                    "Unexpected error while sending %s notification", label
+                )
+                result = False
+            finally:
+                queue.task_done()
+            elapsed_time = datetime.datetime.now() - first_time
+            retries = max(0, attempts - 1)
             if (
                 elapsed_time.seconds > 29
             ):  # >= time.sleep(30) says we had at least one delayed notice
@@ -109,13 +134,40 @@ class OctoTextPlugin(
                     elapsed_time,
                 )
             self._logger.debug("Send Message result: %s", result)
-            self.notifyQ.task_done()
             throttle = max(
                 0, int(self._settings.get(["notification_throttle"]) or 0)
             )
             if throttle > 0:
                 time.sleep(throttle)
-        pass
+
+    def email_message_queue_worker(self):
+        """Send queued email notifications, with retries."""
+
+        def send_once(job, retries):
+            email_message = job["message"]
+            if retries == 0:
+                job["_orig_subject"] = email_message["Subject"]
+                self._logger.debug(
+                    "processing email  %s", email_message["Subject"]
+                )
+            retry_str = " retries: " + str(retries) if retries > 0 else ""
+            del email_message["Subject"]
+            email_message["Subject"] = job["_orig_subject"] + retry_str
+            return self._send_email_message(email_message)
+
+        self._run_queue_worker(self.emailQ, send_once, "email")
+
+    def wirepusher_queue_worker(self):
+        """Send queued WirePusher notifications, with retries."""
+
+        def send_once(job, retries):
+            if retries == 0:
+                self._logger.debug(
+                    "processing WirePusher notification  %s", job.get("title")
+                )
+            return self._send_wirepusher_notification(job)
+
+        self._run_queue_worker(self.wirepusherQ, send_once, "WirePusher")
 
     ##~~ SettingsPlugin mixin
 
@@ -155,6 +207,9 @@ class OctoTextPlugin(
             "mmu_timeout": 0,
             "notification_throttle": 60,
             "use_ssl": False,
+            "delivery_mode": "email",
+            "wirepusher_ids": "",
+            "wirepusher_action_url": "",
         }
 
     def get_printer_name(self):
@@ -222,7 +277,7 @@ class OctoTextPlugin(
         data = octoprint.plugin.SettingsPlugin.on_settings_load(self)
 
         # only return our restricted settings to admin users - this is only needed for OctoPrint <= 1.2.16
-        restricted = ("server_pass", "username", "servername")
+        restricted = ("server_pass", "username", "servername", "wirepusher_ids")
         for r in restricted:
             if r in data and (
                 current_user is None
@@ -235,7 +290,14 @@ class OctoTextPlugin(
 
     def get_settings_restricted_paths(self):
         # only used in OctoPrint versions > 1.2.16
-        return {"admin": [["server_pass"], ["username"], ["servername"]]}
+        return {
+            "admin": [
+                ["server_pass"],
+                ["username"],
+                ["servername"],
+                ["wirepusher_ids"],
+            ]
+        }
 
     def on_settings_save(self, data):
 
@@ -247,6 +309,19 @@ class OctoTextPlugin(
 
         if "username" in data and not data["username"]:
             data["username"] = None
+
+        mode = data.get("delivery_mode", self._settings.get(["delivery_mode"]))
+        if mode in ("wirepusher", "both"):
+            ids = data.get("wirepusher_ids", self._settings.get(["wirepusher_ids"]))
+            if validate_wirepusher_ids(ids) is None:
+                self._logger.warning(
+                    "Not saving WirePusher settings: IDs must be 1 to 5 "
+                    "comma-separated values with no spaces or line breaks"
+                )
+                # Drop both keys so the last valid mode and IDs stay in place.
+                data = dict(data)
+                data.pop("wirepusher_ids", None)
+                data.pop("delivery_mode", None)
 
         octoprint.plugin.SettingsPlugin.on_settings_save(self, data)
 
@@ -340,73 +415,60 @@ class OctoTextPlugin(
             self._settings.get(["servername"]),
         )
 
-    def _prepare_email_message_and_send(
-        self, title, body, sender=None, thumbnail=None, send_image=True, direct_send=False
-    ):
-        """
-        Prepare the email for sending and put it into the message queue or the email is directly sent
+    def _get_delivery_mode(self):
+        mode = (self._settings.get(["delivery_mode"]) or "email").strip().lower()
+        if mode not in DELIVERY_MODES:
+            mode = "email"
+        return mode
 
-        :param title: Email title
-        :param body: body of email
-        :param sender: email of sender
-        :param thumbnail: thumbnail image path
-        :param send_image: boolean True for thumbnail
-        :param direct_send: boolean True for preformatted email
-        :return: SNAP - a failure to get an image from the webcam
-        FILE_E - filesystem error
-        True - no error
-        _send_file results
-        SMTP_E - for errors setting up the SMTP connection
-        LOGIN_E - for errors logging into the host email account
-        SENDM_E - error sending email from server
-        True - no error
-        """
-        self._logger.debug("Preparing EMail '%s' and adding to Notification-Queue", title)
-        self._logger.debug(
-            "Enable webcam setting %s", self._settings.get(["en_webcam"])
-        )
+    def _email_enabled(self):
+        return self._get_delivery_mode() in ("email", "both")
 
-        result = True
-        delete_image_after_sent = False
-        # collect all data for an email
-        if sender is None:
-            sender = "OctoText"
+    def _wirepusher_enabled(self):
+        return self._get_delivery_mode() in ("wirepusher", "both")
 
-        image_path = ""
-        if thumbnail is not None:
-            # prepare email with thumbnail
-            image_path = thumbnail
-            pass
-        elif self._settings.get(["en_webcam"]) is False or send_image is False:
-            image_path = ""
-            pass
-        else:
-            image_path_dict = (
-                self._create_image_path_from_snapshot() if send_image else None
+    @staticmethod
+    def _is_retryable_send_error(result):
+        return result in RETRYABLE_SEND_ERRORS
+
+    def _get_wirepusher_action_url(self):
+        raw = self._settings.get(["wirepusher_action_url"])
+        if raw is None:
+            return None
+        if not isinstance(raw, str):
+            self._logger.warning(
+                "Ignoring WirePusher action URL: it is not a string"
             )
-            if image_path_dict:
-                image_path = image_path_dict["path"]
-                result = image_path_dict["result"]
-                if result == "DELETE_IMAGE_AFTER_SENT":
-                    delete_image_after_sent = True
-            pass
+            return None
+        action = raw.strip()
+        if not action:
+            return None
+        try:
+            parsed = urlparse(action)
+        except ValueError:
+            parsed = None
+        if (
+            parsed is not None
+            and parsed.scheme.lower() in ("http", "https")
+            and parsed.netloc
+        ):
+            return action
+        self._logger.warning(
+            "Ignoring WirePusher action URL: it must start with http:// or https://"
+        )
+        return None
 
-        appearance_name_prefix = ""
-        if self._settings.get(["include_appearance_prefix"]):
-            appearance_name = self.get_printer_name()
-            appearance_name_prefix = appearance_name + ": "
-            self._logger.debug("Appearance name (subject): %s", appearance_name)
+    def _build_wirepusher_job(self, title, message):
+        return {
+            "title": title,
+            "message": message,
+            "action": self._get_wirepusher_action_url(),
+            "ids": validate_wirepusher_ids(
+                self._settings.get(["wirepusher_ids"])
+            ),
+        }
 
-        if body is None:
-            body = ""
-
-        fromAddr = self._get_from_address()
-
-        phone_numb = self._settings.get(["phone_numb"])
-        carrier_addr = self._settings.get(["carrier_address"])
-        email_addr = f"{phone_numb}@{carrier_addr}"
-
-        # setup email message with all collected data
+    def _build_email_message(self, subject, content, image_path=""):
         email_message = EmailMessage()
 
         cc_set = self._settings.get(["cc_field"])
@@ -417,42 +479,216 @@ class OctoTextPlugin(
             self._logger.debug("Cc: settings - %s", cc_set)
             email_message["Cc"] = cc_set
 
-        email_message["Subject"] = (
+        phone_numb = self._settings.get(["phone_numb"])
+        carrier_addr = self._settings.get(["carrier_address"])
+        email_message["Subject"] = subject
+        email_message["From"] = self._get_from_address()
+        email_message["To"] = f"{phone_numb}@{carrier_addr}"
+        email_message["Date"] = formatdate(localtime=True)
+        email_message.set_content(content, charset="utf-8")
+        if image_path != "":
+            try:
+                with open(image_path, "rb") as fp:
+                    filename = (
+                        datetime.datetime.now().isoformat(timespec="minutes") + ".jpg"
+                    )
+                    email_message.add_attachment(
+                        fp.read(), maintype="image", subtype="jpg", filename=filename
+                    )
+            except Exception as e:
+                self._logger.exception(
+                    "Exception while opening file for snapshot, %s", e
+                )
+        return email_message
+
+    def _prepare_email_message_and_send(
+        self, title, body, sender=None, thumbnail=None, send_image=True, direct_send=False
+    ):
+        """
+        Prepare a notification and put one job per enabled channel into the queue,
+        or send the enabled channels directly (for the test button).
+
+        Email uses the SMTP account and can attach a webcam snapshot.
+        WirePusher sends the title as the notification title and the body as the message.
+
+        :param title: notification title
+        :param body: notification body
+        :param sender: sender label added to the body
+        :param thumbnail: thumbnail image path (email only)
+        :param send_image: boolean True to allow a webcam snapshot (email only)
+        :param direct_send: boolean True to send now instead of queueing
+        :return: for queued sends, True or "SNAP"; for direct sends, a dict of
+                 channel name to True or an error code
+        """
+        mode = self._get_delivery_mode()
+        send_email = mode in ("email", "both")
+        send_wirepusher = mode in ("wirepusher", "both")
+        self._logger.debug(
+            "Preparing notification '%s' and adding to Notification-Queue", title
+        )
+        self._logger.debug(
+            "Delivery mode %s, enable webcam setting %s",
+            mode,
+            self._settings.get(["en_webcam"]),
+        )
+
+        result = True
+        delete_image_after_sent = False
+        if sender is None:
+            sender = "OctoText"
+
+        image_path = ""
+        if send_email:
+            if thumbnail is not None:
+                image_path = thumbnail
+            elif self._settings.get(["en_webcam"]) is False or send_image is False:
+                image_path = ""
+            else:
+                image_path_dict = (
+                    self._create_image_path_from_snapshot() if send_image else None
+                )
+                if image_path_dict:
+                    image_path = image_path_dict["path"]
+                    result = image_path_dict["result"]
+                    if result == "DELETE_IMAGE_AFTER_SENT":
+                        delete_image_after_sent = True
+
+        appearance_name_prefix = ""
+        if self._settings.get(["include_appearance_prefix"]):
+            appearance_name = self.get_printer_name()
+            appearance_name_prefix = appearance_name + ": "
+            self._logger.debug("Appearance name (subject): %s", appearance_name)
+
+        if body is None:
+            body = ""
+
+        title_text = (
             (self._settings.get(["subject_prefix"]) or "")
             + appearance_name_prefix
             + title
         )
-        email_message["From"] = fromAddr  # 'OctoText@outlook.com'
-        email_message["To"] = email_addr
-        email_message["Date"] = formatdate(localtime=True)
-        content_string = " Message sent from: " + sender
-        email_message.set_content(
-            body + content_string, charset="utf-8"
-        )  # utf-8 allows non ascii characters in the test string
-        if image_path != "":
-            try:
-                fp = open(image_path, "rb")
-                filename = datetime.datetime.now().isoformat(timespec="minutes") + ".jpg"
-                email_message.add_attachment(
-                    fp.read(), maintype="image", subtype="jpg", filename=filename
-                )
-                fp.close()
-            except Exception as e:
-                self._logger.exception("Exception while opening file for snapshot, %s", e)
-            if delete_image_after_sent:
+        # Email and push use the same text: title is the subject, body is the message.
+        message_text = body + " Message sent from: " + sender
+        email_message = None
+        if send_email:
+            email_message = self._build_email_message(
+                title_text, message_text, image_path
+            )
+            if delete_image_after_sent and image_path:
                 try:
                     os.remove(image_path)
                 except Exception as e:
                     self._logger.exception(
-                        "Could not remove temporary snapshot file %s e:%s", image_path, e
+                        "Could not remove temporary snapshot file %s e:%s",
+                        image_path,
+                        e,
                     )
-                    # just logging, sending without image attached: return "FILE_E"
+        wirepusher_job = (
+            self._build_wirepusher_job(title_text, message_text)
+            if send_wirepusher
+            else None
+        )
 
         if direct_send:
-            result = self._send_email_message(email_message)
-        else:
-            self.notifyQ.put(email_message)
+            results = {}
+            if email_message is not None:
+                results["email"] = self._send_email_message(email_message)
+            if wirepusher_job is not None:
+                results["wirepusher"] = self._send_wirepusher_notification(
+                    wirepusher_job
+                )
+            return results
+
+        if email_message is not None:
+            self.emailQ.put({"message": email_message})
+        if wirepusher_job is not None:
+            self.wirepusherQ.put(wirepusher_job)
         return result
+
+    def _send_wirepusher_notification(self, job):
+        """Send one WirePusher API call with the ID string as configured.
+
+        Returns True on success, "PUSH_E" for retryable connection or server errors,
+        "PUSH_R" for rejected requests, and "PUSH_C" for missing or invalid IDs.
+        """
+        ids = job.get("ids")
+        if not ids:
+            self._logger.warning(
+                "WirePusher IDs are missing or invalid; use 1 to 5 IDs "
+                "separated by commas, with no spaces or line breaks"
+            )
+            return "PUSH_C"
+        data = {
+            "id": ids,
+            "title": job.get("title") or "",
+            "message": job.get("message") or "",
+        }
+        action = job.get("action")
+        if action:
+            data["action"] = action
+        try:
+            # POST keeps the IDs in the form body, not in a URL or request logs.
+            response = requests.post(
+                WIREPUSHER_SEND_URL,
+                data=data,
+                headers={"User-Agent": "OctoText"},
+                timeout=10,
+            )
+        except requests.RequestException as e:
+            self._logger.warning(
+                "WirePusher connection error: %s", e.__class__.__name__
+            )
+            return "PUSH_E"
+        if response.status_code >= 500 or response.status_code == 408:
+            self._logger.warning(
+                "WirePusher server error: HTTP %s", response.status_code
+            )
+            return "PUSH_E"
+        if response.status_code != 200:
+            self._logger.warning(
+                "WirePusher rejected the request: HTTP %s", response.status_code
+            )
+            return "PUSH_R"
+        try:
+            payload = json.loads(response.content)
+        except (TypeError, ValueError):
+            payload = None
+        results = payload.get("results") if isinstance(payload, dict) else None
+        if not isinstance(results, dict):
+            self._logger.warning("WirePusher returned an unexpected response")
+            return "PUSH_R"
+        failed_statuses = [
+            str(results.get(target))
+            for target in ids.split(",")
+            if results.get(target) != "success"
+        ]
+        if failed_statuses:
+            self._logger.warning(
+                "WirePusher did not confirm all notifications: %s",
+                ", ".join(failed_statuses),
+            )
+            return "PUSH_R"
+        return True
+
+    @staticmethod
+    def _extract_email_body(email_message):
+        try:
+            if email_message.is_multipart():
+                for part in email_message.walk():
+                    if part.get_content_type() != "text/plain":
+                        continue
+                    if "attachment" in str(part.get("Content-Disposition", "")):
+                        continue
+                    content = part.get_content()
+                    return content if isinstance(content, str) else str(content)
+                return ""
+            content = email_message.get_content()
+            return content if isinstance(content, str) else str(content)
+        except Exception:
+            payload = email_message.get_payload(decode=True)
+            if isinstance(payload, bytes):
+                return payload.decode("utf-8", errors="replace")
+            return ""
 
     def _get_snapshot_source(self):
         if get_snapshot_webcam is None:  # OctoPrint < 1.9.0
@@ -593,14 +829,14 @@ class OctoTextPlugin(
                 self._logger.exception("Exception while sending text, %s", e)
                 return flask.make_response(flask.jsonify(result=False, error="SMTP_E"))
 
-            self._logger.debug("String returned from send_message_with_webcam %s", result)
-            if result is not True:
-                error = result
-                result = False
-            else:
-                error = None
+            self._logger.debug("Result returned from notification send %s", result)
+            failed = {
+                name: code for name, code in result.items() if code is not True
+            }
+            success = not failed
+            error = next(iter(failed.values()), None)
 
-            payload = {"result": result, "error": error}
+            payload = {"result": success, "error": error, "channels": result}
             if error == "LOGIN_E":
                 payload["login"] = (
                     (self._settings.get(["username"]) or "")
@@ -636,20 +872,27 @@ class OctoTextPlugin(
 
         email_message = data
 
-        if email_message["From"] is None:
-            email_message["From"] = self._get_from_address()
-
-        if email_message["To"] is None:
-            email_message["To"] = self._format_address(
-                self._settings.get(["phone_numb"]),
-                self._settings.get(["carrier_address"]),
-            )
-
         subject = email_message["Subject"]
         if subject is None:
             return False
-        # put it into the notify queue
-        self.notifyQ.put(email_message)
+
+        if self._email_enabled():
+            if email_message["From"] is None:
+                email_message["From"] = self._get_from_address()
+
+            if email_message["To"] is None:
+                email_message["To"] = self._format_address(
+                    self._settings.get(["phone_numb"]),
+                    self._settings.get(["carrier_address"]),
+                )
+            self.emailQ.put({"message": email_message})
+
+        if self._wirepusher_enabled():
+            self.wirepusherQ.put(
+                self._build_wirepusher_job(
+                    str(subject), self._extract_email_body(email_message)
+                )
+            )
 
         return True
 
@@ -682,6 +925,7 @@ class OctoTextPlugin(
             self._logger.info("Cura thumbnails loaded: %s", self.cura_folder)
         self._logger.info("--------------------------------------------")
         Thread(target=self.email_message_queue_worker, daemon=True).start()
+        Thread(target=self.wirepusher_queue_worker, daemon=True).start()
 
         # TODO Not needed,  only helper-function allowed: self._plugin_manager.register_message_receiver(self.receive_api_command)
 
