@@ -63,10 +63,9 @@ Settings->sync settings:
 
 You also need the destination address for text alerts. OctoText sends alerts as standard SMTP email to the address you configure.
 
-> **Note:** Many mobile carriers no longer offer public email-to-SMS gateways. AT&T shut down its email-to-text service on June 17, 2025. Verizon plans to complete the shutdown of its email-to-text gateways by March 31, 2027, and some senders may lose access sooner. Old addresses such as `@txt.att.net` and `@vtext.com` may fail.
+> **Note:** Many mobile carriers have shut down or plan to shut down public email-to-SMS gateways. AT&T shut down its email-to-text service on June 17, 2025 ([notice](https://www.att.com/support/article/wireless/KM1061254)). Verizon plans to complete the shutdown of its email-to-text gateways by March 31, 2027 ([notice](https://www.verizon.com/support/vtext-vzwpix-shutdown)). T-Mobile still names its gateway, but users report that messages often fail. Other carriers have closed their gateways too. A gateway can stop working without notice.
 
-* **Carrier gateways:** Ask your mobile provider whether your plan still has a working email-to-SMS or email-to-MMS address.
-* **Other options:** If your carrier has no gateway, enter the forwarding address from an email-to-SMS service, a self-hosted SMS gateway on an Android phone, or a service that forwards email to an app alert on your phone.
+* **Carrier gateways:** Check your mobile provider's support pages to see whether your plan still has a working email-to-SMS or email-to-MMS address. Send a test message before you rely on it.
 
 You can also send email notifications only. See "Email setting" below for an example.
 
