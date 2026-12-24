@@ -1,17 +1,21 @@
 import http.server
 import io
+import json
 import os
 import socketserver
 import threading
+import time
+from queue import Queue
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import flask
 import pytest
+import requests
 from PIL import Image
 
 import octoprint_octotext
-from octoprint_octotext import OctoTextPlugin
+from octoprint_octotext import OctoTextPlugin, validate_wirepusher_ids
 
 
 def make_test_image(mode="RGB", size=(40, 20), fmt="JPEG"):
@@ -198,15 +202,28 @@ def test_on_api_command_test_success_and_errors():
     plugin = make_plugin()
 
     with app.app_context():
-        with patch.object(plugin, "_prepare_email_message_and_send", return_value=True):
+        with patch.object(
+            plugin,
+            "_prepare_email_message_and_send",
+            return_value={"email": True},
+        ):
             resp = plugin.on_api_command("test", {})
-            assert resp.get_json() == {"result": True, "error": None}
+            assert resp.get_json() == {
+                "result": True,
+                "error": None,
+                "channels": {"email": True},
+            }
 
-        with patch.object(plugin, "_prepare_email_message_and_send", return_value="LOGIN_E"):
+        with patch.object(
+            plugin,
+            "_prepare_email_message_and_send",
+            return_value={"email": "LOGIN_E"},
+        ):
             resp = plugin.on_api_command("test", {})
             assert resp.get_json() == {
                 "result": False,
                 "error": "LOGIN_E",
+                "channels": {"email": "LOGIN_E"},
                 "login": "YourEmail@outlook.com",
             }
 
@@ -396,7 +413,9 @@ def test_blank_smtp_hostname_does_not_crash():
     plugin.get_plugin_data_folder = MagicMock(return_value="/tmp/OctoText")
     with patch("octoprint_octotext.Thread") as mock_thread:
         plugin.on_after_startup()
-        mock_thread.assert_called_once()
+    assert mock_thread.call_count == 2
+    targets = {call.kwargs["target"].__name__ for call in mock_thread.call_args_list}
+    assert targets == {"email_message_queue_worker", "wirepusher_queue_worker"}
 
 
 
@@ -469,16 +488,29 @@ def test_login_error_returns_attempted_login_username():
         }
     )
     with app.app_context():
-        with patch.object(plugin, "_prepare_email_message_and_send", return_value="LOGIN_E"):
+        with patch.object(
+            plugin,
+            "_prepare_email_message_and_send",
+            return_value={"email": "LOGIN_E"},
+        ):
             resp = plugin.on_api_command("test", {})
             assert resp.get_json() == {
                 "result": False,
                 "error": "LOGIN_E",
+                "channels": {"email": "LOGIN_E"},
                 "login": "alice@fastmail.com",
             }
-        with patch.object(plugin, "_prepare_email_message_and_send", return_value=True):
+        with patch.object(
+            plugin,
+            "_prepare_email_message_and_send",
+            return_value={"email": True},
+        ):
             resp = plugin.on_api_command("test", {})
-            assert resp.get_json() == {"result": True, "error": None}
+            assert resp.get_json() == {
+                "result": True,
+                "error": None,
+                "channels": {"email": True},
+            }
 
 def test_fixed_time_progress_interval():
     import threading
@@ -539,3 +571,482 @@ def test_fixed_time_progress_interval():
 def test_notification_throttle_default_and_configurable():
     plugin = make_plugin()
     assert plugin.get_settings_defaults()["notification_throttle"] == 60
+
+
+def make_wirepusher_response(results, status_code=200):
+    response = MagicMock()
+    response.status_code = status_code
+    response.content = json.dumps({"results": results}).encode("utf-8")
+    return response
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("abc123", "abc123"),
+        ("id1,id2", "id1,id2"),
+        ("id1,id2,id3,id4,id5", "id1,id2,id3,id4,id5"),
+        ("", None),
+        (None, None),
+        ("id1,id2,id3,id4,id5,id6", None),
+        ("id1, id2", None),
+        ("id1\nid2", None),
+        ("id1 id2", None),
+        ("id1,,id2", None),
+        (",id1", None),
+        ("id1,", None),
+        (" , \n ", None),
+    ],
+)
+def test_validate_wirepusher_ids(raw, expected):
+    assert validate_wirepusher_ids(raw) == expected
+
+
+def test_wirepusher_only_send_uses_single_request_with_ids_as_entered():
+    ids = "id0001,id0002,id0003,id0004,id0005"
+    plugin = make_plugin(
+        settings_overrides={
+            "delivery_mode": "wirepusher",
+            "wirepusher_ids": ids,
+            "wirepusher_action_url": "https://octoprint.example.com",
+            "en_webcam": True,
+            "subject_prefix": "[Octo] ",
+            "include_appearance_prefix": True,
+        }
+    )
+    with patch(
+        "octoprint_octotext.requests.post",
+        return_value=make_wirepusher_response(
+            {f"id000{i}": "success" for i in range(1, 6)}
+        ),
+    ) as mock_post, patch.object(
+        plugin, "_create_image_path_from_snapshot"
+    ) as mock_snapshot, patch.object(plugin, "smtp_login_server") as mock_smtp:
+        result = plugin._prepare_email_message_and_send(
+            "Print job finished", "benchy.gcode is done", direct_send=True
+        )
+    assert result == {"wirepusher": True}
+    mock_snapshot.assert_not_called()
+    mock_smtp.assert_not_called()
+    assert mock_post.call_count == 1
+    assert mock_post.call_args.args[0] == "https://wirepusher.com/send"
+    data = mock_post.call_args.kwargs["data"]
+    assert data["id"] == ids
+    assert data["title"] == "[Octo] TestPrinter: Print job finished"
+    assert data["message"] == "benchy.gcode is done Message sent from: OctoText"
+    assert data["action"] == "https://octoprint.example.com"
+
+
+def test_wirepusher_uses_post_form_body_for_ids():
+    plugin = make_plugin(
+        settings_overrides={
+            "delivery_mode": "wirepusher",
+            "wirepusher_ids": "id0001,id0002",
+        }
+    )
+    with patch("octoprint_octotext.requests.get") as mock_get, patch(
+        "octoprint_octotext.requests.post",
+        return_value=make_wirepusher_response(
+            {"id0001": "success", "id0002": "success"}
+        ),
+    ) as mock_post:
+        result = plugin._prepare_email_message_and_send(
+            "Hello", "World", direct_send=True
+        )
+    assert result == {"wirepusher": True}
+    mock_get.assert_not_called()
+    assert mock_post.call_count == 1
+    assert "params" not in mock_post.call_args.kwargs
+    assert mock_post.call_args.kwargs["data"]["id"] == "id0001,id0002"
+
+
+@pytest.mark.parametrize(
+    "action_url",
+    ["octoprint.local", "ftp://example.com", "http://[", "https://[", 123],
+)
+def test_wirepusher_ignores_invalid_or_malformed_action_url(action_url):
+    plugin = make_plugin(
+        settings_overrides={
+            "delivery_mode": "wirepusher",
+            "wirepusher_ids": "id0001",
+            "wirepusher_action_url": action_url,
+        }
+    )
+    with patch(
+        "octoprint_octotext.requests.post",
+        return_value=make_wirepusher_response({"id0001": "success"}),
+    ) as mock_post:
+        result = plugin._prepare_email_message_and_send(
+            "Title", "Body", direct_send=True
+        )
+    assert result == {"wirepusher": True}
+    assert "action" not in mock_post.call_args.kwargs["data"]
+
+
+def test_both_mode_malformed_action_url_still_queues_email():
+    plugin = make_plugin(
+        settings_overrides={
+            "delivery_mode": "both",
+            "wirepusher_ids": "id0001",
+            "wirepusher_action_url": "http://[",
+        }
+    )
+    with patch.object(plugin.emailQ, "put") as mock_email_put, patch.object(
+        plugin.wirepusherQ, "put"
+    ) as mock_push_put:
+        result = plugin._prepare_email_message_and_send(
+            "Hello", "World", send_image=False
+        )
+    assert result is True
+    assert mock_email_put.call_count == 1
+    assert mock_push_put.call_count == 1
+    email_job = mock_email_put.call_args.args[0]
+    push_job = mock_push_put.call_args.args[0]
+    assert "message" in email_job
+    assert push_job["action"] is None
+
+
+@pytest.mark.parametrize(
+    "ids",
+    [
+        "",
+        " , \n",
+        "id1, id2",
+        "id1\nid2",
+        "id1,id2,id3,id4,id5,id6",
+        "id1,",
+    ],
+)
+def test_wirepusher_invalid_ids_return_config_error_without_api_call(ids):
+    plugin = make_plugin(
+        settings_overrides={"delivery_mode": "wirepusher", "wirepusher_ids": ids}
+    )
+    with patch("octoprint_octotext.requests.post") as mock_post:
+        result = plugin._prepare_email_message_and_send(
+            "Title", "Body", direct_send=True
+        )
+    assert result == {"wirepusher": "PUSH_C"}
+    mock_post.assert_not_called()
+
+
+def test_both_mode_queues_email_and_wirepusher_jobs():
+    plugin = make_plugin(
+        settings_overrides={
+            "delivery_mode": "both",
+            "wirepusher_ids": "id0001",
+            "wirepusher_action_url": "https://octoprint.example.com",
+            "include_appearance_prefix": False,
+            "subject_prefix": "",
+        }
+    )
+    with patch.object(plugin.emailQ, "put") as mock_email_put, patch.object(
+        plugin.wirepusherQ, "put"
+    ) as mock_push_put:
+        result = plugin._prepare_email_message_and_send(
+            "Hello", "World", send_image=False
+        )
+    assert result is True
+    assert mock_email_put.call_count == 1
+    assert mock_push_put.call_count == 1
+    email_job = mock_email_put.call_args.args[0]
+    push_job = mock_push_put.call_args.args[0]
+    assert email_job["message"]["Subject"] == "Hello"
+    assert push_job["title"] == "Hello"
+    assert push_job["message"] == "World Message sent from: OctoText"
+    assert email_job["message"].get_content().strip() == push_job["message"]
+    assert push_job["action"] == "https://octoprint.example.com"
+
+
+def test_wirepusher_worker_runs_while_smtp_worker_is_blocked():
+    plugin = make_plugin(
+        settings_overrides={
+            "delivery_mode": "both",
+            "wirepusher_ids": "id0001",
+            "include_appearance_prefix": False,
+            "subject_prefix": "",
+            "notification_throttle": 0,
+        }
+    )
+    plugin.emailQ = Queue()
+    plugin.wirepusherQ = Queue()
+    email_started = threading.Event()
+    release_email = threading.Event()
+
+    def blocking_email(email_message):
+        email_started.set()
+        release_email.wait(5)
+        return True
+
+    with patch.object(
+        plugin, "_send_email_message", side_effect=blocking_email
+    ), patch(
+        "octoprint_octotext.requests.post",
+        return_value=make_wirepusher_response({"id0001": "success"}),
+    ) as mock_post:
+        plugin._prepare_email_message_and_send(
+            "Hello", "World", send_image=False
+        )
+        email_worker = threading.Thread(
+            target=plugin.email_message_queue_worker, daemon=True
+        )
+        push_worker = threading.Thread(
+            target=plugin.wirepusher_queue_worker, daemon=True
+        )
+        email_worker.start()
+        push_worker.start()
+        try:
+            assert email_started.wait(2)
+            deadline = time.monotonic() + 2
+            while mock_post.call_count == 0 and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert mock_post.call_count == 1
+        finally:
+            release_email.set()
+            plugin.emailQ.put(None)
+            plugin.wirepusherQ.put(None)
+            email_worker.join(timeout=2)
+            push_worker.join(timeout=2)
+    assert not email_worker.is_alive()
+    assert not push_worker.is_alive()
+
+
+def test_queue_worker_survives_unexpected_exception():
+    plugin = make_plugin(settings_overrides={"notification_throttle": 0})
+    queue = Queue()
+    handled = []
+
+    def send_once(job, retry):
+        handled.append(job)
+        if job == "boom":
+            raise RuntimeError("boom")
+        return True
+
+    queue.put("boom")
+    queue.put("ok")
+    queue.put(None)
+    plugin._run_queue_worker(queue, send_once, "Test")
+    assert handled == ["boom", "ok"]
+
+
+def test_both_mode_direct_send_uses_both_channels():
+    plugin = make_plugin(
+        settings_overrides={
+            "delivery_mode": "both",
+            "wirepusher_ids": "id0001",
+            "include_appearance_prefix": False,
+            "subject_prefix": "",
+        }
+    )
+    with patch.object(plugin, "_send_email_message", return_value=True) as mock_email, patch(
+        "octoprint_octotext.requests.post",
+        return_value=make_wirepusher_response({"id0001": "success"}),
+    ) as mock_post:
+        result = plugin._prepare_email_message_and_send(
+            "Hello", "World", send_image=False, direct_send=True
+        )
+    assert result == {"email": True, "wirepusher": True}
+    mock_email.assert_called_once()
+    assert mock_post.call_count == 1
+    assert mock_post.call_args.kwargs["data"]["title"] == "Hello"
+    assert mock_post.call_args.kwargs["data"]["message"] == "World Message sent from: OctoText"
+
+
+def test_email_only_mode_queues_only_email_job():
+    plugin = make_plugin(
+        settings_overrides={"delivery_mode": "email", "wirepusher_ids": "id0001"}
+    )
+    with patch.object(plugin.emailQ, "put") as mock_email_put, patch.object(
+        plugin.wirepusherQ, "put"
+    ) as mock_push_put, patch("octoprint_octotext.requests.post") as mock_post:
+        plugin._prepare_email_message_and_send("Hello", "World", send_image=False)
+    assert mock_email_put.call_count == 1
+    assert "message" in mock_email_put.call_args.args[0]
+    mock_push_put.assert_not_called()
+    mock_post.assert_not_called()
+
+
+def test_receive_api_command_routes_to_both_channels():
+    from email.message import EmailMessage
+
+    plugin = make_plugin(
+        settings_overrides={
+            "delivery_mode": "both",
+            "wirepusher_ids": "id0001",
+            "subject_prefix": "[X] ",
+        }
+    )
+    message = EmailMessage()
+    message["Subject"] = "Custom subject"
+    message["From"] = "from@example.com"
+    message["To"] = "to@example.com"
+    message.set_content("Custom body")
+    with patch.object(plugin.emailQ, "put") as mock_email_put, patch.object(
+        plugin.wirepusherQ, "put"
+    ) as mock_push_put:
+        assert plugin.receive_api_command("OctoText", message) is True
+    assert mock_email_put.call_count == 1
+    assert mock_push_put.call_count == 1
+    email_job = mock_email_put.call_args.args[0]
+    push_job = mock_push_put.call_args.args[0]
+    assert "message" in email_job
+    assert push_job["title"] == "Custom subject"
+    assert push_job["message"].strip() == "Custom body"
+
+
+def test_wirepusher_connection_error_is_retryable_then_succeeds():
+    plugin = make_plugin(settings_overrides={"delivery_mode": "wirepusher"})
+    job = {
+        "title": "Title",
+        "message": "Body",
+        "action": None,
+        "ids": "id0001,id0002",
+    }
+    with patch(
+        "octoprint_octotext.requests.post",
+        side_effect=requests.exceptions.ConnectionError("offline"),
+    ):
+        assert plugin._send_wirepusher_notification(job) == "PUSH_E"
+    with patch(
+        "octoprint_octotext.requests.post",
+        return_value=make_wirepusher_response(
+            {"id0001": "success", "id0002": "success"}
+        ),
+    ) as mock_post:
+        assert plugin._send_wirepusher_notification(job) is True
+    assert mock_post.call_count == 1
+    assert mock_post.call_args.kwargs["data"]["id"] == "id0001,id0002"
+
+
+@pytest.mark.parametrize(
+    "status_code,expected",
+    [(500, "PUSH_E"), (503, "PUSH_E"), (408, "PUSH_E"), (429, "PUSH_R"), (400, "PUSH_R")],
+)
+def test_wirepusher_http_error_classification(status_code, expected):
+    plugin = make_plugin(settings_overrides={"delivery_mode": "wirepusher"})
+    response = MagicMock(status_code=status_code, content=b"error")
+    job = {
+        "title": "Title",
+        "message": "Body",
+        "action": None,
+        "ids": "id0001",
+    }
+    with patch("octoprint_octotext.requests.post", return_value=response):
+        assert plugin._send_wirepusher_notification(job) == expected
+
+
+def test_wirepusher_rejected_id_and_bad_response_are_not_retryable():
+    plugin = make_plugin(settings_overrides={"delivery_mode": "wirepusher"})
+    job = {
+        "title": "Title",
+        "message": "Body",
+        "action": None,
+        "ids": "id0001,id0002",
+    }
+    rejected = make_wirepusher_response(
+        {"id0001": "success", "id0002": "quota_reached"}
+    )
+    with patch("octoprint_octotext.requests.post", return_value=rejected):
+        assert plugin._send_wirepusher_notification(job) == "PUSH_R"
+
+    bad_response = MagicMock(status_code=200, content=b"not json")
+    with patch("octoprint_octotext.requests.post", return_value=bad_response):
+        assert plugin._send_wirepusher_notification(job) == "PUSH_R"
+
+
+def test_retryable_send_errors():
+    for code in ("SMTP_E", "LOGIN_E", "SENDM_E", "PUSH_E"):
+        assert OctoTextPlugin._is_retryable_send_error(code) is True
+    for code in ("PUSH_R", "PUSH_C", True, "SNAP", None, False):
+        assert OctoTextPlugin._is_retryable_send_error(code) is False
+
+
+def test_test_api_reports_partial_channel_failure():
+    app = flask.Flask(__name__)
+    plugin = make_plugin(settings_overrides={"delivery_mode": "both"})
+    with app.app_context():
+        with patch.object(
+            plugin,
+            "_prepare_email_message_and_send",
+            return_value={"email": True, "wirepusher": "PUSH_E"},
+        ):
+            resp = plugin.on_api_command("test", {})
+            assert resp.get_json() == {
+                "result": False,
+                "error": "PUSH_E",
+                "channels": {"email": True, "wirepusher": "PUSH_E"},
+            }
+
+        with patch.object(
+            plugin,
+            "_prepare_email_message_and_send",
+            return_value={"email": True, "wirepusher": True},
+        ):
+            resp = plugin.on_api_command("test", {})
+            assert resp.get_json() == {
+                "result": True,
+                "error": None,
+                "channels": {"email": True, "wirepusher": True},
+            }
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"delivery_mode": "wirepusher", "wirepusher_ids": "id1, id2"},
+        {"delivery_mode": "both", "wirepusher_ids": "id1,id2,id3,id4,id5,id6"},
+        {"delivery_mode": "wirepusher", "wirepusher_ids": ""},
+        {"delivery_mode": "wirepusher", "wirepusher_ids": "id1\nid2"},
+    ],
+)
+def test_on_settings_save_rejects_invalid_wirepusher_settings(data):
+    plugin = make_plugin()
+    with patch("octoprint.plugin.SettingsPlugin.on_settings_save") as mock_save:
+        plugin.on_settings_save(dict(data))
+    saved_data = mock_save.call_args.args[1]
+    assert "delivery_mode" not in saved_data
+    assert "wirepusher_ids" not in saved_data
+
+
+def test_on_settings_save_accepts_valid_wirepusher_settings():
+    plugin = make_plugin()
+    data = {
+        "delivery_mode": "both",
+        "wirepusher_ids": "id1,id2",
+        "notification_throttle": 30,
+    }
+    with patch("octoprint.plugin.SettingsPlugin.on_settings_save") as mock_save:
+        plugin.on_settings_save(dict(data))
+    saved_data = mock_save.call_args.args[1]
+    assert saved_data["delivery_mode"] == "both"
+    assert saved_data["wirepusher_ids"] == "id1,id2"
+    assert saved_data["notification_throttle"] == 30
+
+
+def test_on_settings_save_allows_email_only_with_empty_ids():
+    plugin = make_plugin()
+    with patch("octoprint.plugin.SettingsPlugin.on_settings_save") as mock_save:
+        plugin.on_settings_save({"delivery_mode": "email", "wirepusher_ids": ""})
+    saved_data = mock_save.call_args.args[1]
+    assert saved_data["delivery_mode"] == "email"
+    assert saved_data["wirepusher_ids"] == ""
+
+
+def test_delivery_defaults_and_wirepusher_ids_restricted():
+    plugin = make_plugin()
+    defaults = plugin.get_settings_defaults()
+    assert defaults["delivery_mode"] == "email"
+    assert defaults["wirepusher_ids"] == ""
+    assert defaults["wirepusher_action_url"] == ""
+    restricted = plugin.get_settings_restricted_paths()
+    assert ["wirepusher_ids"] in restricted["admin"]
+
+
+def test_on_settings_load_redacts_wirepusher_ids_for_non_admin():
+    plugin = make_plugin()
+    with patch(
+        "octoprint.plugin.SettingsPlugin.on_settings_load",
+        return_value={"wirepusher_ids": "secret-id", "delivery_mode": "email"},
+    ), patch("octoprint_octotext.current_user", None):
+        data = plugin.on_settings_load()
+    assert data["wirepusher_ids"] is None
+    assert data["delivery_mode"] == "email"
