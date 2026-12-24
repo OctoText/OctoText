@@ -132,7 +132,7 @@ class OctoTextPlugin(
             "validate_username": False,
             "server_pass": "not a valid password",
             "phone_numb": "8675309",
-            "carrier_address": "mypixmessages.com",
+            "carrier_address": "example.com",
             "push_message": None,
             "progress_interval": 10,
             "en_progress_time": False,

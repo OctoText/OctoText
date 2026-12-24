@@ -222,10 +222,10 @@
                     <input class="input-large" type="text" data-bind="value: settings.settings.plugins.OctoText.carrier_address" required placeholder="gateway.com">
                     <span class="help-block">{% trans %}
                             Enter the phone number of the recipient of the text (usually your mobile phone) OR If you are sending an email, Enter
-                            the <b>user name</b> (ie Octotext of Octotext@outlook.com). The second field is the host gateway address that carriers use to
-                            route messages to their SMS service OR a destination email host name. A gateway example would be vtext.com for Verizon.
-                            Please see the link at the top of the page for more information on how to find this address for your provider. If you are
-                            sending an email, put the host name here (ie outlook.com)
+                            the <b>user name</b> (ie Octotext of Octotext@outlook.com). The second field is the destination address: the host name of
+                            your carrier's email-to-SMS gateway (if your carrier still offers one) or the forwarding address of an email-to-SMS service,
+                            OR a destination email host name. Many carriers have shut down their email-to-SMS gateways, so check your provider first.
+                            Please see the link at the top of the page for more information. If you are sending an email, put the host name here (ie outlook.com)
                         {% endtrans %}
                     </span>
                 </form>

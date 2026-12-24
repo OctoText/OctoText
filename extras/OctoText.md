@@ -130,14 +130,12 @@ for your email hosting service. Outlook uses smtp.office365.com for its gateway 
 4. Optionally modify the "Message" setting for the test.
 5. Change the email address and password settings to match the account you setup. The password is stored securely on 
 the OctoPrint server and NEVER transmitted beyond setting up the email connection.
-6. For a text message enter the phone number and SMS gateway(1), for email destination enter the username and host.com address
+6. For a text message enter the phone number and the destination address (a carrier email-to-SMS gateway, if your carrier still offers one, or the forwarding address of an email-to-SMS service). Many carriers have shut down their email-to-SMS gateways, so check your provider first. For an email destination enter the username and host.com address
 7. If you are going to use the webcam - test the snapshot setting first!
 8. Press the test button!
 
 That's it! You will get feedback relatively quickly if the text/email was configured correctly.
 The only error case that we cannot detect easily is a bad destination address of the text or email. 
-
-(1) https://en.wikipedia.org/wiki/SMS_gateway
 
 # Problems?
 If you are having trouble with your setup, you can post on the discussion board and I'll get to your question as soon as I can. Please include a copy of the octoprint log from the logging menu of octoprint. https://github.com/OctoText/OctoText/discussions
