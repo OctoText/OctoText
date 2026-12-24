@@ -1,6 +1,6 @@
-# OctoText - Simple, Easy to use, Free text or email notifications
+# OctoText - Simple, Easy to use, Free text, email, or push notifications
 
-OctoText will notify you via text (or email) on common printer events. The current list of events are:
+OctoText will notify you via text, email, or WirePusher push notification on common printer events. The current list of events are:
 <ul>
    <li> File uploaded</li>
    <li> Print started</li>
@@ -49,7 +49,19 @@ If you have an older OctoPrint install and would like to upgrade (after checking
 
 ## Configuration
 
-In order to configure OctoText you have to use an email account to send the messages from.
+OctoText can send notifications by email, by WirePusher push notification, or by both. Select the delivery method in the settings page. Email settings appear for email modes, and WirePusher settings appear for WirePusher modes.
+
+### Delivery Method
+
+Use the **Delivery** drop-down in the OctoText settings to choose:
+
+- **Email only:** send notifications by email or carrier email-to-SMS. You need an email account and SMTP settings.
+- **WirePusher only:** send push notifications through the WirePusher app. You do not need an email account.
+- **Email + WirePusher:** send each notification to both channels.
+
+### Email Setup
+
+In order to send notifications by email, you have to use an email account to send the messages from.
 I use the free email service from Microsoft - Outlook.com. I created the email address octotext@outlook.com for the development of the plugin
 and it works well. You should NOT use an email account that you care about - the plugin may not be secure and while that will change in the future,
 right now your password could be exposed to anyone that knows what to look for and has access to your machine.
@@ -59,9 +71,23 @@ Settings->sync settings:
 
 <img width="735" alt="Outlook settings" src="https://user-images.githubusercontent.com/44931130/111056048-df5fab00-8449-11eb-8aa8-4807493750d9.png">
 
+### WirePusher Push Notifications
+
+[WirePusher](https://wirepusher.com/) is an app for Android and iPhone that receives push notifications from a web request. OctoText can send its notifications directly to WirePusher.
+
+1. Install the WirePusher app on your phone and open it. The app shows your WirePusher ID on its home screen.
+2. Open the OctoText settings and set **Delivery** to **WirePusher only** or **Email + WirePusher**.
+3. Enter 1 to 5 WirePusher IDs in the **WirePusher IDs** field, separated by commas. Do not use spaces or line breaks. OctoText sends all IDs in one request.
+4. Optional: enter an **Action URL**, such as your OctoPrint URL. When you tap the notification, the phone opens this URL. It must start with `http://` or `https://`.
+
+The notification title is the message subject, and the notification message is the message body.
+The free WirePusher plan allows 100 notifications per day.
+Webcam snapshots are not sent to WirePusher. If you enable **Email + WirePusher**, snapshots are sent in the email only.
+Message titles and text pass through the WirePusher service at wirepusher.com.
+
 ### SMS Gateway Addresses
 
-You also need the destination address for text alerts. OctoText sends alerts as standard SMTP email to the address you configure.
+When email delivery is enabled, you also need the destination address for email or text alerts. OctoText sends alerts as standard SMTP email to the address you configure.
 
 > **Note:** Many mobile carriers have shut down or plan to shut down public email-to-SMS gateways. AT&T shut down its email-to-text service on June 17, 2025 ([notice](https://www.att.com/support/article/wireless/KM1061254)). Verizon plans to complete the shutdown of its email-to-text gateways by March 31, 2027 ([notice](https://www.verizon.com/support/vtext-vzwpix-shutdown)). T-Mobile still names its gateway, but users report that messages often fail. Other carriers have closed their gateways too. A gateway can stop working without notice.
 
@@ -87,8 +113,8 @@ destination fields instead of the phone/gateway entries:
 
 <img width="300" alt="Email setting" src="assets/img/email.png">
 
-Once you have gathered all this information you will need to enter it into the settings page on OctoText. The envelope Icon on the OctoPrint front page
-also doubles as a test message to check your settings. Just press it once and wait 30 seconds or so and you should see a text or email (if everything is set correctly)
+Once you have entered your settings, use the test button on the settings page to check them. The envelope icon on the OctoPrint front page
+also sends a test message. Press it once, wait 30 seconds or so, and you should see your text, email, or push notification (if everything is set correctly).
 
 <img width="313" alt="Test button" src="assets/img/test.png">
 
