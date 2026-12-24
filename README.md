@@ -59,13 +59,15 @@ Settings->sync settings:
 
 <img width="735" alt="Outlook settings" src="https://user-images.githubusercontent.com/44931130/111056048-df5fab00-8449-11eb-8aa8-4807493750d9.png">
 
-In addition, you will also need to find out the email address of the text service of your mobile phone provider. For US carriers the list below will
-cover most users:
+### SMS Gateway Addresses
 
-<img width="368" alt="SMS gateway" src="https://user-images.githubusercontent.com/44931130/111055919-a7a43380-8448-11eb-836d-40a9706d7d51.png">
+You also need the destination address for text alerts. OctoText sends alerts as standard SMTP email to the address you configure.
 
-In addition to this table, Xfinity Mobile uses mypixmessage.com for SMS/MMS gateway. This table was taken from: https://en.wikipedia.org/wiki/SMS_gateway please refer to Wikipedia for more up to date information.
-Another resource for SMS gateways is the international site found here: https://sms-gateway-service.com/sms-gateway-by-country/
+> **Note:** Many mobile carriers have shut down or plan to shut down public email-to-SMS gateways. AT&T shut down its email-to-text service on June 17, 2025 ([notice](https://www.att.com/support/article/wireless/KM1061254)). Verizon plans to complete the shutdown of its email-to-text gateways by March 31, 2027 ([notice](https://www.verizon.com/support/vtext-vzwpix-shutdown)). T-Mobile still names its gateway, but users report that messages often fail. Other carriers have closed their gateways too. A gateway can stop working without notice.
+
+* **Carrier gateways:** Check your mobile provider's support pages to see whether your plan still has a working email-to-SMS or email-to-MMS address. Send a test message before you rely on it.
+
+You can also send email notifications only. See "Email setting" below for an example.
 
 SSL and TLS protocols are supported - you must enable SSL if you need to use it for your provider (TLS is the default).
 
